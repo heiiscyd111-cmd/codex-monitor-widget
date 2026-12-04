@@ -8,8 +8,12 @@ contextBridge.exposeInMainWorld("codexWidget", {
   setSubscriptionExpiry: date => ipcRenderer.invoke("set-subscription-expiry", date),
   setCompact: compact => ipcRenderer.send("set-widget-compact", compact),
   openCodex: () => ipcRenderer.send("open-codex"),
+  openAntigravity: () => ipcRenderer.send("open-antigravity"),
+  setActiveSource: source => ipcRenderer.send("set-active-source", source),
+  setAgGroup: group => ipcRenderer.send("set-ag-group", group),
   openTask: id => ipcRenderer.send("open-task", id),
   showTooltip: text => ipcRenderer.send("show-quota-tooltip", text),
   hideTooltip: () => ipcRenderer.send("hide-quota-tooltip"),
   onTooltip: callback => ipcRenderer.on("quota-tooltip", (_event, text) => callback(text)),
+  onTooltipHide: callback => ipcRenderer.on("quota-tooltip-hide", () => callback()),
 });

@@ -5,14 +5,24 @@
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei",sans-serif;color:#eef2ff}
 body{padding:0}.tip{position:relative;height:100%;padding:8px 10px 7px;border-radius:11px;background:linear-gradient(145deg,#111a2d 0%,#080e1c 72%);overflow:hidden}.tip:before{content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid rgba(139,124,255,.3);pointer-events:none}.tip:after{content:"";position:absolute;width:54px;height:54px;right:-22px;top:-30px;border-radius:50%;background:rgba(139,124,255,.14);filter:blur(8px);pointer-events:none}.title{position:relative;display:flex;align-items:center;gap:5px;margin-bottom:4px;font-size:10.5px;font-weight:600;color:#aeb9d2;letter-spacing:.15px}.title:before{content:"";width:5px;height:5px;border-radius:50%;background:#8d7cff;box-shadow:0 0 7px rgba(141,124,255,.75)}#detail{position:relative;display:grid;gap:1px}.row{display:grid;grid-template-columns:14px 1fr;align-items:center;font-size:12.5px;font-weight:550;line-height:1.28;color:#eef2ff;font-variant-numeric:tabular-nums}.num{color:#7f8ca8;font-size:11px}.time{letter-spacing:.1px}.row.empty{grid-template-columns:1fr}.row.empty .num{display:none}.row.empty .time{color:#aeb9d2;font-size:11.5px}.usage-summary{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:1px 0 7px}.metric{padding:6px 7px 5px;border-radius:8px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.055)}.metric-label{font-size:8.5px;color:#8390aa;margin-bottom:2px}.metric-value{font-size:12px;font-weight:720;color:#f1f4ff;font-variant-numeric:tabular-nums;white-space:nowrap}.model-head{display:flex;align-items:center;gap:6px;color:#8996b1;font-size:8.5px;margin:0 1px 3px}.model-head:after{content:"";height:1px;background:rgba(255,255,255,.07);flex:1}.model-list{display:grid;gap:1px}.model-row{display:grid;grid-template-columns:7px minmax(0,1fr) auto;align-items:center;gap:6px;min-height:17px;font-size:10.5px}.model-dot{width:5px;height:5px;border-radius:50%;background:#8d7cff;box-shadow:0 0 6px rgba(141,124,255,.5)}.model-row:nth-child(2) .model-dot{background:#6ea8ff}.model-row:nth-child(3) .model-dot{background:#69d2c8}.model-row:nth-child(n+4) .model-dot{background:#aeb9d2}.model-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9d2e7}.model-value{color:#eef2ff;font-weight:650;font-variant-numeric:tabular-nums}.empty-model{font-size:10px;color:#8390aa;padding-top:2px}
+.task-name{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;margin:1px 0 7px;color:#d9e0f1;font-size:10.5px;font-weight:550;line-height:1.35}.task-usage{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid rgba(255,255,255,.07)}.task-token-label{color:#8390aa;font-size:8.5px}.task-token-value{margin-top:1px;color:#f3f5ff;font-size:13px;font-weight:740;font-variant-numeric:tabular-nums}.task-meta{max-width:92px;text-align:right;color:#96a3bd;font-size:8.5px;line-height:1.4}.task-state{color:#7bdba0}.task-state.done{color:#96a3bd}
+.tip{opacity:0;transform:translate3d(0,-5px,0) scale(.985);transform-origin:50% 0;transition:opacity 130ms ease-out,transform 180ms cubic-bezier(.22,1,.36,1);will-change:opacity,transform}.tip.is-visible{opacity:1;transform:translate3d(0,0,0) scale(1)}.tip.is-hiding{opacity:0;transform:translate3d(0,-2px,0) scale(.99);transition-duration:100ms}
+@media (prefers-reduced-motion:reduce){.tip,.tip.is-visible,.tip.is-hiding{transition:none;transform:none}.tip.is-visible{opacity:1}}
 </style>
 </head>
 <body><div class="tip"><div class="title" id="tipTitle">后续预测窗口</div><div id="detail"><div class="row"><span class="num">·</span><span class="time">正在读取…</span></div></div></div>
 <script>
 const compactToken=n=>{n=Number(n||0);if(n>=1e6)return (n/1e6).toFixed(2).replace(/0+$/,"").replace(/\.$/,"")+"M";if(n>=1e3)return (n/1e3).toFixed(1).replace(/\.0$/,"")+"K";return n.toLocaleString("zh-CN")};
 const prettyModel=name=>String(name||"未知模型").replace(/^gpt-/i,"GPT-").replace(/-(sol|luna|terra)$/i,(_,suffix)=>" "+suffix[0].toUpperCase()+suffix.slice(1).toLowerCase());
+const tip=document.querySelector(".tip");
+function revealTooltip(){
+  tip.classList.remove("is-visible","is-hiding");
+  void tip.offsetWidth;
+  tip.classList.add("is-visible");
+}
 window.codexWidget.onTooltip(payload=>{
   const data=typeof payload==="string"?{title:"后续预测窗口",text:payload}:payload||{};
+  revealTooltip();
   document.getElementById("tipTitle").textContent=data.title||"详情";
   const detail=document.getElementById("detail");
   detail.innerHTML="";
@@ -27,8 +37,46 @@ window.codexWidget.onTooltip(payload=>{
     models.forEach(item=>{const row=document.createElement("div");row.className="model-row";const dot=document.createElement("i");dot.className="model-dot";const name=document.createElement("span");name.className="model-name";name.textContent=prettyModel(item.model);const value=document.createElement("span");value.className="model-value";value.textContent=compactToken(item.tokens);row.append(dot,name,value);list.append(row)});
     detail.append(list);return;
   }
+  if(data.kind==="ag-usage"){
+    const summary=document.createElement("div");summary.className="usage-summary";
+    [["今日会话",Number(data.todayCount||0)+" 个"],["今日步数",Number(data.todaySteps||0)+" 步"]].forEach(([label,value])=>{const metric=document.createElement("div");metric.className="metric";metric.innerHTML=`<div class="metric-label">${label}</div><div class="metric-value">${value}</div>`;summary.append(metric)});
+    detail.append(summary);
+    const head=document.createElement("div");head.className="model-head";head.textContent="模型组剩余 (周 / 5h)";detail.append(head);
+    const list=document.createElement("div");list.className="model-list";
+    const groups=Array.isArray(data.groups)?data.groups:[];
+    if(!groups.length){const empty=document.createElement("div");empty.className="empty-model";empty.textContent="正在读取额度…";list.append(empty)}
+    groups.forEach(item=>{const row=document.createElement("div");row.className="model-row";const dot=document.createElement("i");dot.className="model-dot";dot.style.background=item.key==="3p"?"#8d7cff":"#38bdf8";const name=document.createElement("span");name.className="model-name";name.textContent=item.label||item.name;const w=item.weekly&&item.weekly.remainingPercent!=null?Math.round(item.weekly.remainingPercent)+"%":"--";const f=item.fiveHour&&item.fiveHour.remainingPercent!=null?Math.round(item.fiveHour.remainingPercent)+"%":"--";const value=document.createElement("span");value.className="model-value";value.textContent=w+" / "+f;row.append(dot,name,value);list.append(row)});
+    detail.append(list);return;
+  }
+  if(data.kind==="ag-recent"){
+    const summary=document.createElement("div");summary.className="usage-summary";
+    [["今日会话",Number(data.todayCount||0)+" 个"],["今日步数",Number(data.todaySteps||0)+" 步"]].forEach(([label,value])=>{const metric=document.createElement("div");metric.className="metric";metric.innerHTML=`<div class="metric-label">${label}</div><div class="metric-value">${value}</div>`;summary.append(metric)});
+    detail.append(summary);
+    const head=document.createElement("div");head.className="model-head";head.textContent="最近会话";detail.append(head);
+    const list=document.createElement("div");list.className="model-list";
+    const recent=Array.isArray(data.recent)?data.recent:[];
+    if(!recent.length){const empty=document.createElement("div");empty.className="empty-model";empty.textContent="暂无会话记录";list.append(empty)}
+    recent.forEach(item=>{const row=document.createElement("div");row.className="model-row";const dot=document.createElement("i");dot.className="model-dot";dot.style.background=item.running?"#22c55e":"#64748b";dot.style.boxShadow=item.running?"0 0 6px rgba(34,197,94,.65)":"none";const name=document.createElement("span");name.className="model-name";name.textContent=item.title||"未命名会话";const value=document.createElement("span");value.className="model-value";value.textContent=(item.stepCount||0)+" 步";row.append(dot,name,value);list.append(row)});
+    detail.append(list);return;
+  }
+  if(data.kind==="ag-task"){
+    const name=document.createElement("div");name.className="task-name";name.textContent=data.taskTitle||"暂无会话数据";detail.append(name);
+    const usage=document.createElement("div");usage.className="task-usage";
+    const tokenBox=document.createElement("div");const tokenLabel=document.createElement("div");tokenLabel.className="task-token-label";tokenLabel.textContent="会话累计步数";const tokenValue=document.createElement("div");tokenValue.className="task-token-value";tokenValue.textContent=Number(data.stepCount||0).toLocaleString("zh-CN")+" 步";tokenBox.append(tokenLabel,tokenValue);
+    const meta=document.createElement("div");meta.className="task-meta";const updated=document.createElement("div");updated.textContent=data.updatedText||"";const state=document.createElement("div");state.className="task-state"+(data.running?"":" done");state.textContent=data.running?"正在运行":"运行空闲";meta.append(updated,state);usage.append(tokenBox,meta);detail.append(usage);return;
+  }
+  if(data.kind==="task"){
+    const name=document.createElement("div");name.className="task-name";name.textContent=data.taskTitle||"暂无任务数据";detail.append(name);
+    const usage=document.createElement("div");usage.className="task-usage";
+    const tokenBox=document.createElement("div");const tokenLabel=document.createElement("div");tokenLabel.className="task-token-label";tokenLabel.textContent="任务累计 TOKEN";const tokenValue=document.createElement("div");tokenValue.className="task-token-value";tokenValue.textContent=Number(data.tokens||0).toLocaleString("zh-CN");tokenBox.append(tokenLabel,tokenValue);
+    const meta=document.createElement("div");meta.className="task-meta";const model=document.createElement("div");model.textContent=prettyModel(data.model);const state=document.createElement("div");state.className="task-state"+(data.running?"":" done");state.textContent=data.running?"正在运行":"已完成";meta.append(model,state);usage.append(tokenBox,meta);detail.append(usage);return;
+  }
   const lines=String(data.text||"").split(/\r?\n/).filter(Boolean);
   lines.forEach((line,index)=>{const row=document.createElement("div");row.className="row";const match=line.match(/^\s*\d+[.、]\s*(.*)$/);if(!match)row.classList.add("empty");const num=document.createElement("span");num.className="num";num.textContent=match?String(index+1).padStart(2,"0"):"";const time=document.createElement("span");time.className="time";time.textContent=match?match[1]:line;row.append(num,time);detail.append(row)});
+});
+window.codexWidget.onTooltipHide(()=>{
+  tip.classList.remove("is-visible");
+  tip.classList.add("is-hiding");
 });
 </script>
 </body>

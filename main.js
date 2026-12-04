@@ -16,15 +16,26 @@ let appServer;
 let rpcBuffer = "";
 let nextRpcId = 10;
 let lastRateLimits = null;
+let lastAntigravityUsage = null;
+let agyUsageRefreshing = false;
 let lastSnapshot = null;
 let codexWasOpen = false;
 let rpcCallbacks = new Map();
 let foregroundWatcher;
 let tooltipWin;
+let tooltipHideTimer;
 let pendingTooltipText = "";
-let authSubscriptionCache = { mtimeMs: -1, planType: null, expiresAt: null };
+const ANTIGRAVITY_HOME = process.env.ANTIGRAVITY_HOME || path.join(os.homedir(), ".gemini", "antigravity");
+const ANTIGRAVITY_DB = path.join(ANTIGRAVITY_HOME, "conversation_summaries.db");
+let authSubscriptionCache = { mtimeMs: -1, accountKey: null, planType: null, expiresAt: null };
+let appServerAccountKey = null;
 let alwaysOnTopAll = false;
+let activeSource = "codex";
+let activeAgGroup = "gemini";
+let autoSwitchOnForeground = true;
 let codexIsForeground = false;
+let antigravityIsForeground = false;
+let antigravityWasOpen = false;
 
 function decodeJwtPayload(token) {
   try {
@@ -62,9 +73,10 @@ function readCodexSubscription() {
     if (authSubscriptionCache.mtimeMs === mtimeMs) return authSubscriptionCache;
     const authFile = JSON.parse(fs.readFileSync(AUTH_FILE, "utf8"));
     const candidates = collectJwtPayloads(authFile)
-      .map(payload => payload["https://api.openai.com/auth"])
-      .filter(Boolean)
-      .map(claims => ({
+      .map(payload => ({ payload, claims: payload["https://api.openai.com/auth"] }))
+      .filter(item => item.claims)
+      .map(({ payload, claims }) => ({
+        accountKey: String(claims.chatgpt_account_id || payload.sub || "") || null,
         planType: claims.chatgpt_plan_type ? String(claims.chatgpt_plan_type).toLowerCase() : null,
         expiresAt: dateToMilliseconds(claims.chatgpt_subscription_active_until),
         checkedAt: dateToMilliseconds(claims.chatgpt_subscription_last_checked) || 0,
@@ -73,11 +85,12 @@ function readCodexSubscription() {
     const current = candidates.find(item => item.planType || item.expiresAt) || {};
     authSubscriptionCache = {
       mtimeMs,
+      accountKey: current.accountKey || null,
       planType: current.planType || null,
       expiresAt: current.expiresAt || null,
     };
   } catch (_) {
-    authSubscriptionCache = { mtimeMs: -1, planType: null, expiresAt: null };
+    authSubscriptionCache = { mtimeMs: -1, accountKey: null, planType: null, expiresAt: null };
   }
   return authSubscriptionCache;
 }
@@ -94,14 +107,25 @@ function readSettings() {
   try {
     const settings = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     alwaysOnTopAll = settings.alwaysOnTopAll === true;
+    activeSource = settings.activeSource === "antigravity" ? "antigravity" : "codex";
+    activeAgGroup = settings.activeAgGroup === "3p" ? "3p" : "gemini";
+    autoSwitchOnForeground = settings.autoSwitchOnForeground !== false;
   } catch (_) {
     alwaysOnTopAll = false;
+    activeSource = "codex";
+    activeAgGroup = "gemini";
+    autoSwitchOnForeground = true;
   }
 }
 
 function saveSettings() {
   fs.mkdirSync(app.getPath("userData"), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify({ alwaysOnTopAll }), "utf8");
+  fs.writeFileSync(settingsFile(), JSON.stringify({
+    alwaysOnTopAll,
+    activeSource,
+    activeAgGroup,
+    autoSwitchOnForeground,
+  }), "utf8");
 }
 
 function readSubscriptionExpiry() {
@@ -148,6 +172,7 @@ function startAppServer() {
   if (appServer && !appServer.killed) return;
   const exe = findCodexBinary();
   if (!exe) return;
+  appServerAccountKey = readCodexSubscription().accountKey;
   rpcBuffer = "";
   const server = spawn(exe, ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "ignore"],
@@ -183,6 +208,20 @@ function startAppServer() {
   rpc("initialize", { clientInfo: { name: "codex-status-widget", version: app.getVersion() }, capabilities: {} })
     .then(refreshRateLimits)
     .catch(() => {});
+}
+
+function restartAppServerAfterAccountChange() {
+  const currentAccountKey = readCodexSubscription().accountKey;
+  if (!currentAccountKey || !appServerAccountKey || currentAccountKey === appServerAccountKey) return;
+  appServerAccountKey = currentAccountKey;
+  lastRateLimits = null;
+  const server = appServer;
+  appServer = null;
+  for (const resolve of rpcCallbacks.values()) resolve({ error: { message: "Codex 账号已切换" } });
+  rpcCallbacks.clear();
+  if (server && !server.killed) server.kill();
+  setTimeout(startAppServer, 300);
+  setTimeout(makeSnapshot, 800);
 }
 
 function rpc(method, params = {}) {
@@ -353,12 +392,18 @@ async function makeSnapshot() {
     ? Number(weeklyRate.resetsAt) - Number(weeklyRate.windowDurationMins) * 60
     : 0;
   const activity = queryActivity(weeklyStartSeconds);
+  const antigravityActivity = queryAntigravityActivity();
   const authSubscription = readCodexSubscription();
   const manualSubscriptionExpiresAt = readSubscriptionExpiry();
-  const codexState = await readCodexDesktopState();
+  const [codexState, antigravityState] = await Promise.all([
+    readCodexDesktopState(),
+    readAntigravityDesktopState(),
+  ]);
   const codexOpen = codexState.open;
+  const antigravityOpen = antigravityState.open;
   if (process.platform === "darwin") {
     codexIsForeground = codexState.frontmost;
+    antigravityIsForeground = antigravityState.frontmost;
     applyWindowLevel();
   }
   const quota = rate => rate ? {
@@ -378,6 +423,23 @@ async function makeSnapshot() {
     planType: authSubscription.planType || (lastRateLimits && lastRateLimits.planType),
     subscriptionExpiresAt: authSubscription.expiresAt || manualSubscriptionExpiresAt,
     subscriptionExpirySource: authSubscription.expiresAt ? "codex-auth" : (manualSubscriptionExpiresAt ? "manual" : null),
+    activeSource,
+    activeAgGroup,
+    autoSwitchOnForeground,
+    antigravity: {
+      open: antigravityOpen,
+      running: antigravityActivity.running,
+      runningCount: antigravityActivity.runningCount,
+      current: antigravityActivity.current,
+      recent: antigravityActivity.recent,
+      todayCount: antigravityActivity.todayCount,
+      todaySteps: antigravityActivity.todaySteps,
+      totalCount: antigravityActivity.totalCount,
+      groups: lastAntigravityUsage ? lastAntigravityUsage.groups : [],
+      activeGroup: pickAntigravityGroup(lastAntigravityUsage, activeAgGroup),
+      usageUpdatedAt: lastAntigravityUsage ? lastAntigravityUsage.updatedAt : null,
+      cliAvailable: !!findAgyBinary(),
+    },
     fiveHour: quota(fiveHourRate),
     weekly: quota(weeklyRate),
     rateLimitReached: !!(lastRateLimits && lastRateLimits.rateLimitReachedType),
@@ -393,7 +455,18 @@ async function makeSnapshot() {
   if (codexOpen && !codexWasOpen && win) {
     win.showInactive();
   }
+  if (process.platform === "win32" && lastSnapshot && lastSnapshot.antigravity && lastSnapshot.antigravity.running && !snapshot.antigravity.running && lastSnapshot.antigravity.current) {
+    new Notification({
+      title: "Antigravity 任务已完成",
+      body: lastSnapshot.antigravity.current.title,
+      silent: false,
+    }).show();
+  }
+  if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) && win) {
+    win.showInactive();
+  }
   codexWasOpen = codexOpen;
+  antigravityWasOpen = antigravityOpen;
   lastSnapshot = snapshot;
   if (win && !win.isDestroyed()) win.webContents.send("codex-status", snapshot);
   return snapshot;
@@ -411,8 +484,16 @@ function startForegroundWatcher() {
     buffer = lines.pop() || "";
     const processName = (lines.pop() || "").trim().toLowerCase();
     if (!win || win.isDestroyed()) return;
-    codexIsForeground = processName === "chatgpt";
+    codexIsForeground = processName === "chatgpt" || processName === "codex";
+    antigravityIsForeground = processName === "antigravity";
     applyWindowLevel();
+    if (autoSwitchOnForeground) {
+      if (codexIsForeground && activeSource !== "codex") {
+        setActiveSource("codex", false);
+      } else if (antigravityIsForeground && activeSource !== "antigravity") {
+        setActiveSource("antigravity", false);
+      }
+    }
   });
   foregroundWatcher.on("exit", () => {
     foregroundWatcher = null;
@@ -422,8 +503,218 @@ function startForegroundWatcher() {
 
 function applyWindowLevel() {
   if (!win || win.isDestroyed()) return;
-  const shouldFloat = alwaysOnTopAll || codexIsForeground;
+  const shouldFloat = alwaysOnTopAll || codexIsForeground || antigravityIsForeground;
   win.setAlwaysOnTop(shouldFloat, shouldFloat ? "floating" : "normal");
+}
+
+function setActiveSource(source, persist = true) {
+  const next = source === "antigravity" ? "antigravity" : "codex";
+  const changed = activeSource !== next;
+  activeSource = next;
+  if (persist) saveSettings();
+  if (changed) {
+    updateTrayMenu();
+    if (lastSnapshot) {
+      lastSnapshot = { ...lastSnapshot, activeSource, activeAgGroup, autoSwitchOnForeground };
+      if (win && !win.isDestroyed()) win.webContents.send("codex-status", lastSnapshot);
+    }
+  }
+}
+
+function setActiveAgGroup(group) {
+  activeAgGroup = group === "3p" ? "3p" : "gemini";
+  saveSettings();
+  if (lastSnapshot) {
+    const nextAg = {
+      ...(lastSnapshot.antigravity || {}),
+      activeGroup: pickAntigravityGroup(lastAntigravityUsage, activeAgGroup),
+    };
+    lastSnapshot = { ...lastSnapshot, activeAgGroup, antigravity: nextAg };
+    if (win && !win.isDestroyed()) win.webContents.send("codex-status", lastSnapshot);
+  }
+}
+
+function findAgyBinary() {
+  const candidates = process.platform === "win32"
+    ? [
+        path.join(process.env.LOCALAPPDATA || "", "agy", "bin", "agy.exe"),
+        path.join(os.homedir(), "AppData", "Local", "agy", "bin", "agy.exe"),
+        path.join(os.homedir(), ".local", "bin", "agy.exe"),
+      ]
+    : [
+        path.join(os.homedir(), ".local", "bin", "agy"),
+        "/opt/homebrew/bin/agy",
+        "/usr/local/bin/agy",
+      ];
+  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
+}
+
+function pickAntigravityGroup(usage, preferredKey) {
+  const groups = usage && Array.isArray(usage.groups) ? usage.groups : [];
+  if (!groups.length) return null;
+  return groups.find(g => g.key === preferredKey) || groups[0];
+}
+
+function normalizeAgyQuotaBucket(bucket) {
+  if (!bucket || typeof bucket.remaining_fraction !== "number") return null;
+  const remainingPercent = Math.max(0, Math.min(100, bucket.remaining_fraction * 100));
+  const resetsAt = bucket.reset_time ? Date.parse(bucket.reset_time) : 0;
+  return {
+    usedPercent: Math.max(0, 100 - remainingPercent),
+    remainingPercent,
+    resetsAt: Number.isFinite(resetsAt) ? resetsAt : 0,
+    windowMinutes: bucket.window === "5h" ? 300 : 10080,
+  };
+}
+
+function refreshAntigravityUsage() {
+  if (agyUsageRefreshing) return Promise.resolve();
+  const exe = findAgyBinary();
+  if (!exe) return Promise.resolve();
+  agyUsageRefreshing = true;
+  return new Promise(resolve => {
+    execFile(
+      exe,
+      ["-p", "/usage", "--output-format", "json", "--print-timeout", "15s"],
+      { windowsHide: true, timeout: 20000, maxBuffer: 512 * 1024 },
+      (err, stdout) => {
+        agyUsageRefreshing = false;
+        if (err || !stdout) return resolve();
+        try {
+          const parsed = JSON.parse(String(stdout).trim());
+          const rawGroups = parsed && parsed.status === "SUCCESS" && parsed.command && parsed.command.data && Array.isArray(parsed.command.data.groups)
+            ? parsed.command.data.groups
+            : [];
+          const groups = rawGroups.map(group => {
+            const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+            const weeklyBucket = buckets.find(b => b.window === "weekly" || /weekly/i.test(String(b.id || "")));
+            const fiveHourBucket = buckets.find(b => b.window === "5h" || /5h/i.test(String(b.id || "")));
+            const isThirdParty = /claude|gpt|3p/i.test(String(group.name || "") + " " + buckets.map(b => b.id).join(" "));
+            return {
+              key: isThirdParty ? "3p" : "gemini",
+              label: isThirdParty ? "Claude / GPT" : "Gemini",
+              name: group.name || (isThirdParty ? "Claude & GPT" : "Gemini"),
+              weekly: normalizeAgyQuotaBucket(weeklyBucket),
+              fiveHour: normalizeAgyQuotaBucket(fiveHourBucket),
+            };
+          }).filter(g => g.weekly || g.fiveHour);
+          if (groups.length) {
+            lastAntigravityUsage = { groups, updatedAt: Date.now() };
+            if (lastSnapshot && win && !win.isDestroyed()) {
+              makeSnapshot();
+            }
+          }
+        } catch (_) {}
+        resolve();
+      },
+    );
+  });
+}
+
+function setAutoSwitchOnForeground(enabled) {
+  autoSwitchOnForeground = !!enabled;
+  saveSettings();
+  updateTrayMenu();
+  if (lastSnapshot) {
+    lastSnapshot = { ...lastSnapshot, activeSource, autoSwitchOnForeground };
+    if (win && !win.isDestroyed()) win.webContents.send("codex-status", lastSnapshot);
+  }
+}
+
+function parseSqliteTimestamp(value) {
+  if (!value) return 0;
+  const normalized = String(value).trim().replace(" ", "T").replace(/(\.\d{3})\d+/, "$1");
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function queryAntigravityActivity() {
+  const empty = { running: false, runningCount: 0, current: null, recent: [], todayCount: 0, todaySteps: 0, totalCount: 0 };
+  if (!fs.existsSync(ANTIGRAVITY_DB)) return empty;
+  let db;
+  try {
+    db = new DatabaseSync(ANTIGRAVITY_DB, { readOnly: true });
+    const rows = db.prepare(`
+      SELECT conversation_id, title, step_count, status, not_fully_idle, last_modified_time, last_user_input_time
+      FROM conversation_summaries
+      WHERE parent_conversation_id = '' AND killed = 0
+      ORDER BY last_modified_time DESC
+      LIMIT 50
+    `).all();
+    const totalRow = db.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM conversation_summaries
+      WHERE parent_conversation_id = '' AND killed = 0
+    `).get();
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const midnightMs = midnight.getTime();
+    let todayCount = 0;
+    let todaySteps = 0;
+    const mapped = rows.map(row => {
+      const updatedAt = parseSqliteTimestamp(row.last_modified_time);
+      const startedAt = parseSqliteTimestamp(row.last_user_input_time) || updatedAt;
+      const running = row.status === "CASCADE_RUN_STATUS_RUNNING" || Number(row.not_fully_idle) === 1;
+      const stepCount = Number(row.step_count || 0);
+      if (updatedAt >= midnightMs) {
+        todayCount += 1;
+        todaySteps += stepCount;
+      }
+      return {
+        id: row.conversation_id,
+        title: (row.title || "").trim() || "未命名会话",
+        stepCount,
+        status: row.status || "",
+        running,
+        updatedAt,
+        startedAt,
+      };
+    });
+    const runningItems = mapped.filter(item => item.running);
+    const current = runningItems[0] || mapped[0] || null;
+    return {
+      running: runningItems.length > 0,
+      runningCount: runningItems.length,
+      current,
+      recent: mapped.slice(0, 5),
+      todayCount,
+      todaySteps,
+      totalCount: Number(totalRow && totalRow.cnt || mapped.length),
+    };
+  } catch (_) {
+    return empty;
+  } finally {
+    if (db) {
+      try { db.close(); } catch (_) {}
+    }
+  }
+}
+
+function readAntigravityDesktopState() {
+  if (process.platform === "darwin") {
+    return new Promise(resolve => {
+      execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); const apps=$.NSWorkspace.sharedWorkspace.runningApplications.js.filter(app => /antigravity/i.test(String(app.bundleIdentifier ? app.bundleIdentifier.js : "") || String(app.localizedName ? app.localizedName.js : ""))); JSON.stringify({open:apps.length>0,frontmost:apps.some(app => app.active)})'], (err, stdout) => {
+        if (err) return resolve({ open: false, frontmost: false });
+        try { resolve(JSON.parse(stdout)); } catch (_) { resolve({ open: false, frontmost: false }); }
+      });
+    });
+  }
+  if (process.platform !== "win32") return Promise.resolve({ open: false, frontmost: false });
+  return new Promise(resolve => {
+    execFile("tasklist.exe", ["/FI", "IMAGENAME eq Antigravity.exe", "/FO", "CSV", "/NH"], { windowsHide: true }, (err, stdout) => {
+      resolve({ open: !err && /Antigravity\.exe/i.test(stdout || ""), frontmost: false });
+    });
+  });
+}
+
+function focusAntigravityWindow() {
+  if (process.platform !== "win32") return;
+  execFile(
+    "powershell.exe",
+    ["-NoProfile", "-Command", "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinFocus { [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr h, int n); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); }'; $p = Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { [WinFocus]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null; [WinFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null }"],
+    { windowsHide: true },
+    () => {},
+  );
 }
 
 function setAlwaysOnTopAll(enabled) {
@@ -459,12 +750,19 @@ function createTooltipWindow() {
 
 function showQuotaTooltip(detail) {
   if (!tooltipWin || tooltipWin.isDestroyed() || !win || win.isDestroyed()) return;
+  if (tooltipHideTimer) {
+    clearTimeout(tooltipHideTimer);
+    tooltipHideTimer = null;
+  }
   const payload = typeof detail === "string" ? { title: "后续预测窗口", text: detail } : detail || {};
   pendingTooltipText = payload;
   const lines = String(payload.text || "").split(/\r?\n/).filter(Boolean);
   const modelCount = Array.isArray(payload.models) ? payload.models.length : 0;
-  const tooltipHeight = payload.kind === "weekly" ? 92 + Math.max(1, modelCount) * 18 : Math.max(52, 31 + lines.length * 17);
-  const tooltipWidth = payload.kind === "weekly" ? 205 : 145;
+  const recentCount = Array.isArray(payload.recent) ? payload.recent.length : 0;
+  const groupCount = Array.isArray(payload.groups) ? payload.groups.length : 0;
+  const tooltipHeight = payload.kind === "weekly" ? 92 + Math.max(1, modelCount) * 18 : payload.kind === "ag-usage" ? 96 + Math.max(1, groupCount) * 20 : payload.kind === "ag-recent" ? 92 + Math.max(1, recentCount) * 20 : (payload.kind === "task" || payload.kind === "ag-task") ? 104 : Math.max(52, 31 + lines.length * 17);
+  const tooltipWidth = payload.kind === "weekly" ? 205 : payload.kind === "ag-usage" ? 236 : payload.kind === "ag-recent" ? 248 : (payload.kind === "task" || payload.kind === "ag-task") ? 220 : 145;
+
   tooltipWin.setSize(tooltipWidth, tooltipHeight, false);
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor).workArea;
@@ -472,14 +770,26 @@ function showQuotaTooltip(detail) {
   const x = Math.max(display.x + 6, Math.min(cursor.x - Math.round(size.width / 2), display.x + display.width - size.width - 6));
   const y = Math.max(display.y + 6, Math.min(cursor.y + 16, display.y + display.height - size.height - 6));
   tooltipWin.setPosition(x, y, false);
-  tooltipWin.webContents.send("quota-tooltip", payload);
   tooltipWin.showInactive();
+  tooltipWin.webContents.send("quota-tooltip", payload);
+}
+function hideQuotaTooltip() {
+  if (!tooltipWin || tooltipWin.isDestroyed()) return;
+  if (tooltipHideTimer) clearTimeout(tooltipHideTimer);
+  tooltipHideTimer = setTimeout(() => {
+    if (!tooltipWin || tooltipWin.isDestroyed()) return;
+    tooltipWin.webContents.send("quota-tooltip-hide");
+    tooltipHideTimer = setTimeout(() => {
+      if (tooltipWin && !tooltipWin.isDestroyed()) tooltipWin.hide();
+      tooltipHideTimer = null;
+    }, 110);
+  }, 55);
 }
 function setWidgetCompact(compact) {
   if (!win || win.isDestroyed()) return;
   const display = screen.getDisplayMatching(win.getBounds());
   const area = display.workArea;
-  const width = Math.min(compact ? 315 : 470, area.width - 24);
+  const width = Math.min(compact ? 337 : 492, area.width - 24);
   const bounds = win.getBounds();
   if (bounds.width === width) return;
   win.setResizable(true);
@@ -489,7 +799,7 @@ function setWidgetCompact(compact) {
 
 function createWindow() {
   const area = screen.getPrimaryDisplay().workArea;
-  const widgetWidth = Math.min(470, area.width - 24);
+  const widgetWidth = Math.min(492, area.width - 24);
   win = new BrowserWindow({
     width: widgetWidth,
     height: 78,
@@ -521,10 +831,31 @@ function createWindow() {
 
 function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
-  tray.setToolTip(alwaysOnTopAll ? "Codex 状态 · 已始终置顶" : "Codex 状态");
+  const sourceLabel = activeSource === "antigravity" ? "Antigravity" : "Codex";
+  tray.setToolTip(alwaysOnTopAll ? `${sourceLabel} 状态 · 已始终置顶` : `${sourceLabel} 状态`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "显示 / 隐藏", click: () => win && (win.isVisible() ? win.hide() : win.show()) },
-    { label: "立即刷新", click: async () => { await refreshRateLimits(); await makeSnapshot(); } },
+    { label: "立即刷新", click: async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage()]); await makeSnapshot(); } },
+    { type: "separator" },
+    {
+      label: "切换到 Codex",
+      type: "radio",
+      checked: activeSource === "codex",
+      click: () => setActiveSource("codex"),
+    },
+    {
+      label: "切换到 Antigravity",
+      type: "radio",
+      checked: activeSource === "antigravity",
+      click: () => setActiveSource("antigravity"),
+    },
+    {
+      label: "跟随前台自动切换",
+      type: "checkbox",
+      checked: autoSwitchOnForeground,
+      click: item => setAutoSwitchOnForeground(item.checked),
+    },
+    { type: "separator" },
     {
       label: "始终置顶所有窗口",
       type: "checkbox",
@@ -549,7 +880,7 @@ app.whenReady().then(() => {
   readSettings();
   if (process.platform === "win32") {
     app.setAppUserModelId("com.openai.codex.status-widget");
-    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: process.defaultApp ? [__dirname] : [] });
+    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: false });
   } else if (process.platform === "darwin") {
     app.dock.hide();
     if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: true });
@@ -559,7 +890,10 @@ app.whenReady().then(() => {
   createTooltipWindow();
   startForegroundWatcher();
   startAppServer();
+  if (!SMOKE_TEST) refreshAntigravityUsage();
+  setInterval(restartAppServerAfterAccountChange, 2000);
   setInterval(refreshRateLimits, 30000);
+  if (!SMOKE_TEST) setInterval(refreshAntigravityUsage, 60000);
   setInterval(makeSnapshot, 3000);
 });
 
@@ -572,12 +906,16 @@ ipcMain.handle("set-subscription-expiry", async (_event, dateText) => {
 ipcMain.on("set-widget-compact", (_event, compact) => setWidgetCompact(!!compact));
 ipcMain.on("hide-widget", () => win && win.hide());
 ipcMain.on("open-codex", () => shell.openExternal("codex://"));
+ipcMain.on("open-antigravity", () => focusAntigravityWindow());
+ipcMain.on("set-active-source", (_event, source) => setActiveSource(source));
+ipcMain.on("set-ag-group", (_event, group) => setActiveAgGroup(group));
 ipcMain.on("open-task", (_event, threadId) => shell.openExternal(`codex://thread/${encodeURIComponent(threadId)}`));
-ipcMain.on("refresh-status", async () => { await refreshRateLimits(); await makeSnapshot(); });
+ipcMain.on("refresh-status", async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage()]); await makeSnapshot(); });
 ipcMain.on("show-quota-tooltip", (_event, text) => showQuotaTooltip(text));
-ipcMain.on("hide-quota-tooltip", () => { if (tooltipWin && !tooltipWin.isDestroyed()) tooltipWin.hide(); });
+ipcMain.on("hide-quota-tooltip", hideQuotaTooltip);
 
 app.on("before-quit", () => {
+  if (tooltipHideTimer) clearTimeout(tooltipHideTimer);
   if (appServer && !appServer.killed) appServer.kill();
   if (foregroundWatcher && !foregroundWatcher.killed) foregroundWatcher.kill();
 });

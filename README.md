@@ -1,6 +1,8 @@
 # Codex Monitor
 
-Windows 与 macOS 上的 Codex 用量与对话状态悬浮小组件。
+Windows 与 macOS 上的 Codex 与 Antigravity 用量与对话状态悬浮小组件。
+
+> **Codex 与 Antigravity 双模式**：点击小组件最左侧 `⇄` 按钮（或托盘菜单）可在 **Codex** 与 **Antigravity** 视图间一键切换，并支持跟随前台窗口自动切换。Antigravity 模式的本周 / 5 小时剩余额度与重置倒计时通过官方 `agy` CLI（`agy -p "/usage" --output-format json`）获取，点击左侧 `Antigravity` 区域可在 `Gemini` 与 `Claude / GPT` 两个模型组间切换。
 
 ## 最新版下载
 
