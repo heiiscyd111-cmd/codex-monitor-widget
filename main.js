@@ -18,6 +18,7 @@ let nextRpcId = 10;
 let lastRateLimits = null;
 let lastAntigravityUsage = null;
 let agyUsageRefreshing = false;
+let agyUsageAuthPaused = false;
 let lastSnapshot = null;
 let codexWasOpen = false;
 let rpcCallbacks = new Map();
@@ -462,6 +463,10 @@ async function makeSnapshot() {
       silent: false,
     }).show();
   }
+  if (antigravityOpen && !antigravityWasOpen) {
+    agyUsageAuthPaused = false;
+    if (!SMOKE_TEST) refreshAntigravityUsage(true);
+  }
   if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) && win) {
     win.showInactive();
   }
@@ -567,18 +572,30 @@ function normalizeAgyQuotaBucket(bucket) {
   };
 }
 
-function refreshAntigravityUsage() {
+function refreshAntigravityUsage(force = false) {
   if (agyUsageRefreshing) return Promise.resolve();
+  if (!force && (!antigravityWasOpen || agyUsageAuthPaused)) return Promise.resolve();
   const exe = findAgyBinary();
   if (!exe) return Promise.resolve();
   agyUsageRefreshing = true;
+  if (force) agyUsageAuthPaused = false;
+  const env = {
+    ...process.env,
+    AGY_CLI_NONINTERACTIVE_HEADLESS: "1",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  };
   return new Promise(resolve => {
     execFile(
       exe,
       ["-p", "/usage", "--output-format", "json", "--print-timeout", "15s"],
-      { windowsHide: true, timeout: 20000, maxBuffer: 512 * 1024 },
-      (err, stdout) => {
+      { windowsHide: true, timeout: 20000, maxBuffer: 512 * 1024, env },
+      (err, stdout, stderr) => {
         agyUsageRefreshing = false;
+        const combined = `${stdout || ""}\n${stderr || ""}`.toLowerCase();
+        if (/validation_required|verify your account|authentication required|not authenticated|invalid_grant/.test(combined)) {
+          agyUsageAuthPaused = true;
+          return resolve();
+        }
         if (err || !stdout) return resolve();
         try {
           const parsed = JSON.parse(String(stdout).trim());
@@ -599,6 +616,7 @@ function refreshAntigravityUsage() {
             };
           }).filter(g => g.weekly || g.fiveHour);
           if (groups.length) {
+            agyUsageAuthPaused = false;
             lastAntigravityUsage = { groups, updatedAt: Date.now() };
             if (lastSnapshot && win && !win.isDestroyed()) {
               makeSnapshot();
@@ -835,7 +853,7 @@ function updateTrayMenu() {
   tray.setToolTip(alwaysOnTopAll ? `${sourceLabel} 状态 · 已始终置顶` : `${sourceLabel} 状态`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "显示 / 隐藏", click: () => win && (win.isVisible() ? win.hide() : win.show()) },
-    { label: "立即刷新", click: async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage()]); await makeSnapshot(); } },
+    { label: "立即刷新", click: async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage(true)]); await makeSnapshot(); } },
     { type: "separator" },
     {
       label: "切换到 Codex",
@@ -890,10 +908,9 @@ app.whenReady().then(() => {
   createTooltipWindow();
   startForegroundWatcher();
   startAppServer();
-  if (!SMOKE_TEST) refreshAntigravityUsage();
   setInterval(restartAppServerAfterAccountChange, 2000);
   setInterval(refreshRateLimits, 30000);
-  if (!SMOKE_TEST) setInterval(refreshAntigravityUsage, 60000);
+  if (!SMOKE_TEST) setInterval(() => refreshAntigravityUsage(false), 60000);
   setInterval(makeSnapshot, 3000);
 });
 
@@ -910,7 +927,7 @@ ipcMain.on("open-antigravity", () => focusAntigravityWindow());
 ipcMain.on("set-active-source", (_event, source) => setActiveSource(source));
 ipcMain.on("set-ag-group", (_event, group) => setActiveAgGroup(group));
 ipcMain.on("open-task", (_event, threadId) => shell.openExternal(`codex://thread/${encodeURIComponent(threadId)}`));
-ipcMain.on("refresh-status", async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage()]); await makeSnapshot(); });
+ipcMain.on("refresh-status", async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage(true)]); await makeSnapshot(); });
 ipcMain.on("show-quota-tooltip", (_event, text) => showQuotaTooltip(text));
 ipcMain.on("hide-quota-tooltip", hideQuotaTooltip);
 
