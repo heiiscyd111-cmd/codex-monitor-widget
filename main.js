@@ -37,6 +37,7 @@ let autoSwitchOnForeground = true;
 let codexIsForeground = false;
 let antigravityIsForeground = false;
 let antigravityWasOpen = false;
+let hostClosedTicks = 0;
 
 function decodeJwtPayload(token) {
   try {
@@ -469,6 +470,15 @@ async function makeSnapshot() {
   }
   if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) && win) {
     win.showInactive();
+  }
+  if (codexOpen || antigravityOpen) {
+    hostClosedTicks = 0;
+  } else if (!SMOKE_TEST && (codexWasOpen || antigravityWasOpen || hostClosedTicks > 0)) {
+    hostClosedTicks += 1;
+    if (hostClosedTicks >= 2) {
+      app.quit();
+      return snapshot;
+    }
   }
   codexWasOpen = codexOpen;
   antigravityWasOpen = antigravityOpen;
