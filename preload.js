@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("codexWidget", {
   openAntigravity: () => ipcRenderer.send("open-antigravity"),
   setActiveSource: source => ipcRenderer.send("set-active-source", source),
   setAgGroup: group => ipcRenderer.send("set-ag-group", group),
+  installAgyCli: () => ipcRenderer.send("install-agy-cli"),
   openTask: id => ipcRenderer.send("open-task", id),
   showTooltip: text => ipcRenderer.send("show-quota-tooltip", text),
   hideTooltip: () => ipcRenderer.send("hide-quota-tooltip"),

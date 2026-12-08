@@ -19,6 +19,9 @@ let lastRateLimits = null;
 let lastAntigravityUsage = null;
 let agyUsageRefreshing = false;
 let agyUsageAuthPaused = false;
+let agyInstalling = false;
+let agyInstallAttempted = false;
+let agyInstallFailed = false;
 let lastSnapshot = null;
 let codexWasOpen = false;
 let rpcCallbacks = new Map();
@@ -441,6 +444,8 @@ async function makeSnapshot() {
       activeGroup: pickAntigravityGroup(lastAntigravityUsage, activeAgGroup),
       usageUpdatedAt: lastAntigravityUsage ? lastAntigravityUsage.updatedAt : null,
       cliAvailable: !!findAgyBinary(),
+      cliInstalling: agyInstalling,
+      cliInstallFailed: agyInstallFailed,
     },
     fiveHour: quota(fiveHourRate),
     weekly: quota(weeklyRate),
@@ -466,7 +471,10 @@ async function makeSnapshot() {
   }
   if (antigravityOpen && !antigravityWasOpen) {
     agyUsageAuthPaused = false;
-    if (!SMOKE_TEST) refreshAntigravityUsage(true);
+    if (!SMOKE_TEST) {
+      if (findAgyBinary()) refreshAntigravityUsage(true);
+      else ensureAgyInstalled(false);
+    }
   }
   if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) && win) {
     win.showInactive();
@@ -527,6 +535,9 @@ function setActiveSource(source, persist = true) {
   const changed = activeSource !== next;
   activeSource = next;
   if (persist) saveSettings();
+  if (next === "antigravity" && !SMOKE_TEST && !findAgyBinary()) {
+    ensureAgyInstalled(false);
+  }
   if (changed) {
     updateTrayMenu();
     if (lastSnapshot) {
@@ -561,7 +572,50 @@ function findAgyBinary() {
         "/opt/homebrew/bin/agy",
         "/usr/local/bin/agy",
       ];
-  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
+  const direct = candidates.find(candidate => candidate && fs.existsSync(candidate));
+  if (direct) return direct;
+  const pathDirs = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const exeName = process.platform === "win32" ? "agy.exe" : "agy";
+  for (const dir of pathDirs) {
+    const full = path.join(dir, exeName);
+    if (fs.existsSync(full)) return full;
+  }
+  return null;
+}
+
+function ensureAgyInstalled(force = false) {
+  if (SMOKE_TEST || agyInstalling || findAgyBinary()) return Promise.resolve(!!findAgyBinary());
+  if (!force && agyInstallAttempted) return Promise.resolve(false);
+  agyInstalling = true;
+  agyInstallAttempted = true;
+  agyInstallFailed = false;
+  if (lastSnapshot && win && !win.isDestroyed()) makeSnapshot();
+  const cmd = process.platform === "win32"
+    ? {
+        file: "powershell.exe",
+        args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"],
+      }
+    : {
+        file: "/bin/sh",
+        args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | sh"],
+      };
+  return new Promise(resolve => {
+    execFile(
+      cmd.file,
+      cmd.args,
+      { windowsHide: true, timeout: 120000, maxBuffer: 2 * 1024 * 1024 },
+      async err => {
+        agyInstalling = false;
+        const ok = !err && !!findAgyBinary();
+        agyInstallFailed = !ok;
+        if (ok) {
+          await refreshAntigravityUsage(true);
+        }
+        await makeSnapshot();
+        resolve(ok);
+      },
+    );
+  });
 }
 
 function pickAntigravityGroup(usage, preferredKey) {
@@ -936,8 +990,9 @@ ipcMain.on("open-codex", () => shell.openExternal("codex://"));
 ipcMain.on("open-antigravity", () => focusAntigravityWindow());
 ipcMain.on("set-active-source", (_event, source) => setActiveSource(source));
 ipcMain.on("set-ag-group", (_event, group) => setActiveAgGroup(group));
+ipcMain.on("install-agy-cli", () => ensureAgyInstalled(true));
 ipcMain.on("open-task", (_event, threadId) => shell.openExternal(`codex://thread/${encodeURIComponent(threadId)}`));
-ipcMain.on("refresh-status", async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage(true)]); await makeSnapshot(); });
+ipcMain.on("refresh-status", async () => { if (!findAgyBinary() && activeSource === "antigravity") await ensureAgyInstalled(true); await Promise.all([refreshRateLimits(), refreshAntigravityUsage(true)]); await makeSnapshot(); });
 ipcMain.on("show-quota-tooltip", (_event, text) => showQuotaTooltip(text));
 ipcMain.on("hide-quota-tooltip", hideQuotaTooltip);
 
