@@ -34,6 +34,7 @@ const ANTIGRAVITY_DB = path.join(ANTIGRAVITY_HOME, "conversation_summaries.db");
 let authSubscriptionCache = { mtimeMs: -1, accountKey: null, planType: null, expiresAt: null };
 let appServerAccountKey = null;
 let alwaysOnTopAll = false;
+let openAtLogin = true;
 let activeSource = "codex";
 let activeAgGroup = "gemini";
 let autoSwitchOnForeground = true;
@@ -41,6 +42,7 @@ let codexIsForeground = false;
 let antigravityIsForeground = false;
 let antigravityWasOpen = false;
 let hostClosedTicks = 0;
+let hostAutoHidden = false;
 
 function decodeJwtPayload(token) {
   try {
@@ -112,11 +114,13 @@ function readSettings() {
   try {
     const settings = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     alwaysOnTopAll = settings.alwaysOnTopAll === true;
+    openAtLogin = settings.openAtLogin !== false;
     activeSource = settings.activeSource === "antigravity" ? "antigravity" : "codex";
     activeAgGroup = settings.activeAgGroup === "3p" ? "3p" : "gemini";
     autoSwitchOnForeground = settings.autoSwitchOnForeground !== false;
   } catch (_) {
     alwaysOnTopAll = false;
+    openAtLogin = true;
     activeSource = "codex";
     activeAgGroup = "gemini";
     autoSwitchOnForeground = true;
@@ -127,6 +131,7 @@ function saveSettings() {
   fs.mkdirSync(app.getPath("userData"), { recursive: true });
   fs.writeFileSync(settingsFile(), JSON.stringify({
     alwaysOnTopAll,
+    openAtLogin,
     activeSource,
     activeAgGroup,
     autoSwitchOnForeground,
@@ -476,16 +481,18 @@ async function makeSnapshot() {
       else ensureAgyInstalled(false);
     }
   }
-  if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) && win) {
+  if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen) || ((codexOpen || antigravityOpen) && hostAutoHidden)) && win && !win.isDestroyed()) {
+    hostAutoHidden = false;
     win.showInactive();
   }
   if (codexOpen || antigravityOpen) {
     hostClosedTicks = 0;
-  } else if (!SMOKE_TEST && (codexWasOpen || antigravityWasOpen || hostClosedTicks > 0)) {
+  } else if (!SMOKE_TEST && (codexWasOpen || antigravityWasOpen || hostClosedTicks > 0 || (win && !win.isDestroyed() && win.isVisible()))) {
     hostClosedTicks += 1;
-    if (hostClosedTicks >= 2) {
-      app.quit();
-      return snapshot;
+    if (hostClosedTicks >= 2 && win && !win.isDestroyed()) {
+      if (win.isVisible()) win.hide();
+      hostAutoHidden = true;
+      hostClosedTicks = 0;
     }
   }
   codexWasOpen = codexOpen;
@@ -806,6 +813,15 @@ function setAlwaysOnTopAll(enabled) {
   updateTrayMenu();
 }
 
+function setOpenAtLogin(enabled) {
+  openAtLogin = !!enabled;
+  saveSettings();
+  if (!SMOKE_TEST && (process.platform === "win32" || process.platform === "darwin")) {
+    try { app.setLoginItemSettings({ openAtLogin }); } catch (_) {}
+  }
+  updateTrayMenu();
+}
+
 function createTooltipWindow() {
   tooltipWin = new BrowserWindow({
     width: 145,
@@ -944,6 +960,12 @@ function updateTrayMenu() {
       checked: alwaysOnTopAll,
       click: item => setAlwaysOnTopAll(item.checked),
     },
+    {
+      label: "开机静默驻留托盘",
+      type: "checkbox",
+      checked: openAtLogin,
+      click: item => setOpenAtLogin(item.checked),
+    },
     { type: "separator" },
     { label: "退出小组件", click: () => app.quit() },
   ]));
@@ -962,10 +984,10 @@ app.whenReady().then(() => {
   readSettings();
   if (process.platform === "win32") {
     app.setAppUserModelId("com.openai.codex.status-widget");
-    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: false });
+    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin });
   } else if (process.platform === "darwin") {
     app.dock.hide();
-    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: true });
+    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin });
   }
   createWindow();
   createTray();
