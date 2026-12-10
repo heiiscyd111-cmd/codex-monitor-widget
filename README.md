@@ -19,8 +19,8 @@ Windows 和 macOS 安装包均已内置 Electron，不需要另外安装 Node.js
 
 如果你同时使用 **Codex** 和 **Google Antigravity**，也可以下载扩展版（在 Codex 本体基础上新增 Antigravity 额度环与一键切换，不影响 `main` 主线纯 Codex 版）：
 
-- **发布页 / 安装包下载**：[Codex Monitor v1.0.10 (Codex + Antigravity)](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/tag/v1.0.10-codex-antigravity)
-  - [Windows x64 便携版](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.10-codex-antigravity/CodexMonitor-v1.0.10-codex-antigravity-Windows-x64-Portable.zip) · [macOS arm64](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.10-codex-antigravity/CodexMonitor-v1.0.10-codex-antigravity-macOS-arm64.zip) · [macOS x64](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.10-codex-antigravity/CodexMonitor-v1.0.10-codex-antigravity-macOS-x64.zip) · [Source ZIP](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.10-codex-antigravity/CodexMonitor-v1.0.10-codex-antigravity-Source.zip)
+- **发布页 / 安装包下载**：[Codex Monitor v1.0.11 (Codex + Antigravity)](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/tag/v1.0.11-codex-antigravity)
+  - [Windows x64 便携版](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.11-codex-antigravity/CodexMonitor-v1.0.11-codex-antigravity-Windows-x64-Portable.zip) · [macOS arm64](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.11-codex-antigravity/CodexMonitor-v1.0.11-codex-antigravity-macOS-arm64.zip) · [macOS x64](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.11-codex-antigravity/CodexMonitor-v1.0.11-codex-antigravity-macOS-x64.zip) · [Source ZIP](https://github.com/heiiscyd111-cmd/codex-monitor-widget/releases/download/v1.0.11-codex-antigravity/CodexMonitor-v1.0.11-codex-antigravity-Source.zip)
 - **源码分支**：[`codex-antigravity`](https://github.com/heiiscyd111-cmd/codex-monitor-widget/tree/codex-antigravity)
 - **说明**：点击最左侧 `⇄` 按钮（或托盘菜单）可在 Codex 与 Antigravity 之间切换，支持跟随前台自动切换；首次切换到 Antigravity 模式会自动在后台安装官方 `agy` CLI（无需手动配置，点击左侧 `Antigravity` 可在 `Gemini` 与 `Claude / GPT` 额度组间切换）。
 
