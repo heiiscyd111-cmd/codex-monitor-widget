@@ -43,6 +43,7 @@ let antigravityIsForeground = false;
 let antigravityWasOpen = false;
 let hostClosedTicks = 0;
 let hostAutoHidden = false;
+let userManuallyHidden = false;
 
 function decodeJwtPayload(token) {
   try {
@@ -481,9 +482,15 @@ async function makeSnapshot() {
       else ensureAgyInstalled(false);
     }
   }
-  if (((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen) || ((codexOpen || antigravityOpen) && hostAutoHidden)) && win && !win.isDestroyed()) {
+  if ((codexOpen && !codexWasOpen) || (antigravityOpen && !antigravityWasOpen)) {
+    userManuallyHidden = false;
+  }
+  if ((codexOpen || antigravityOpen) && !userManuallyHidden && win && !win.isDestroyed()) {
     hostAutoHidden = false;
-    win.showInactive();
+    if (!win.isVisible()) {
+      win.showInactive();
+      applyWindowLevel();
+    }
   }
   if (codexOpen || antigravityOpen) {
     hostClosedTicks = 0;
@@ -535,6 +542,7 @@ function applyWindowLevel() {
   if (!win || win.isDestroyed()) return;
   const shouldFloat = alwaysOnTopAll || codexIsForeground || antigravityIsForeground;
   win.setAlwaysOnTop(shouldFloat, shouldFloat ? "floating" : "normal");
+  if (shouldFloat && win.isVisible()) win.moveTop();
 }
 
 function setActiveSource(source, persist = true) {
@@ -932,7 +940,11 @@ function updateTrayMenu() {
   const sourceLabel = activeSource === "antigravity" ? "Antigravity" : "Codex";
   tray.setToolTip(alwaysOnTopAll ? `${sourceLabel} 状态 · 已始终置顶` : `${sourceLabel} 状态`);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "显示 / 隐藏", click: () => win && (win.isVisible() ? win.hide() : win.show()) },
+    { label: "显示 / 隐藏", click: () => {
+      if (!win || win.isDestroyed()) return;
+      if (win.isVisible()) { userManuallyHidden = true; win.hide(); }
+      else { userManuallyHidden = false; hostAutoHidden = false; win.show(); applyWindowLevel(); }
+    } },
     { label: "立即刷新", click: async () => { await Promise.all([refreshRateLimits(), refreshAntigravityUsage(true)]); await makeSnapshot(); } },
     { type: "separator" },
     {
@@ -977,7 +989,11 @@ function createTray() {
   if (isMac) icon.setTemplateImage(true);
   tray = new Tray(isMac ? icon : icon.resize({ width: 16, height: 16 }));
   updateTrayMenu();
-  if (!isMac) tray.on("click", () => win && (win.isVisible() ? win.hide() : win.show()));
+  if (!isMac) tray.on("click", () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isVisible()) { userManuallyHidden = true; win.hide(); }
+    else { userManuallyHidden = false; hostAutoHidden = false; win.show(); applyWindowLevel(); }
+  });
 }
 
 app.whenReady().then(() => {
@@ -1007,7 +1023,7 @@ ipcMain.handle("set-subscription-expiry", async (_event, dateText) => {
   return expiresAt;
 });
 ipcMain.on("set-widget-compact", (_event, compact) => setWidgetCompact(!!compact));
-ipcMain.on("hide-widget", () => win && win.hide());
+ipcMain.on("hide-widget", () => { if (win && !win.isDestroyed()) { userManuallyHidden = true; win.hide(); } });
 ipcMain.on("open-codex", () => shell.openExternal("codex://"));
 ipcMain.on("open-antigravity", () => focusAntigravityWindow());
 ipcMain.on("set-active-source", (_event, source) => setActiveSource(source));
