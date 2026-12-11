@@ -824,7 +824,7 @@ function setAlwaysOnTopAll(enabled) {
 function setOpenAtLogin(enabled) {
   openAtLogin = !!enabled;
   saveSettings();
-  if (!SMOKE_TEST && (process.platform === "win32" || process.platform === "darwin")) {
+  if (!SMOKE_TEST && app.isPackaged && (process.platform === "win32" || process.platform === "darwin")) {
     try { app.setLoginItemSettings({ openAtLogin }); } catch (_) {}
   }
   updateTrayMenu();
@@ -1000,10 +1000,10 @@ app.whenReady().then(() => {
   readSettings();
   if (process.platform === "win32") {
     app.setAppUserModelId("com.openai.codex.status-widget");
-    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin });
+    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: app.isPackaged ? openAtLogin : false });
   } else if (process.platform === "darwin") {
     app.dock.hide();
-    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin });
+    if (!SMOKE_TEST) app.setLoginItemSettings({ openAtLogin: app.isPackaged ? openAtLogin : false });
   }
   createWindow();
   createTray();
